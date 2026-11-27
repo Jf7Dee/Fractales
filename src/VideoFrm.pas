@@ -213,7 +213,7 @@ function ChooseInterruptedRender(const SettingsFile: string; out Chosen: TInterr
 implementation
 
 uses
-  Fractal.VideoSplit, VideoSplitDlg;
+  Fractal.VideoSplit, SplitFrm, ResumePartsFrm;
 
 {$R *.dfm}
 

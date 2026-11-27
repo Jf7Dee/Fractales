@@ -285,6 +285,7 @@ type
     procedure CheckResetAllSmoke;
     procedure CheckUpdateFormSmoke;
     procedure CheckAboutFormSmoke;
+    procedure CheckSplitFormsSmoke;
     procedure CheckVideoFormSmoke;
     procedure SmokeException(Sender: TObject; E: Exception);
 
@@ -312,7 +313,7 @@ implementation
 
 uses
   PaletteEditorFrm, HiResFrm, UpdateFrm, AboutFrm, VideoFrm, Fractal.VideoScenario, Fractal.VideoEncoder,
-  Fractal.VideoRender;
+  Fractal.VideoRender, Fractal.VideoSplit, SplitCostFrm, SplitFrm, ResumePartsFrm;
 
 {------------------------------------------------------------------------------}
 
@@ -1002,6 +1003,72 @@ end;
 
 {------------------------------------------------------------------------------}
 
+// Fenêtres de la répartition, lues de leur .dfm (sans ShowModal) : lignes des machines de « Répartir » proposées et
+// nommées, choix de la plage de « Reprendre des morceaux » selon repartition.txt
+procedure TMainForm.CheckSplitFormsSmoke;
+const
+  kFrames = 1000;
+var
+  CostForm: TSplitCostForm;
+  Split: TSplitForm;
+  Resume: TResumePartsForm;
+  Cost: TDoubleDynArray;
+  Machines: TSplitMachines;
+  I: Integer;
+begin
+  CostForm := TSplitCostForm.Create(nil);
+  try
+    if CostForm.tmrCost.Enabled then
+      raise Exception.Create('répartition : le minuteur du profil tourne avant le rendu');
+  finally
+    CostForm.Free;
+  end;
+  SetLength(Cost, kFrames + 1);
+  for I := 0 to kFrames do
+    Cost[I] := I;
+  Split := TSplitForm.Create(nil);
+  try
+    Split.Prepare(kFrames, 1, Cost, ExtractFilePath(ParamStr(0)) + 'smoke-repartition.mp4', '');
+    if (Length(Split.Machines) <> 3) or (Split.cbCount.Text <> '3') then
+      raise Exception.CreateFmt('répartir : %d machines proposées au lieu de 3', [Length(Split.Machines)]);
+    if not Split.Rows[2].NameEdit.Visible or Split.Rows[3].NameEdit.Visible then
+      raise Exception.Create('répartir : lignes visibles incorrectes');
+    if (LocalComputerName <> '') and (Split.Rows[0].NameEdit.Text <> LocalComputerName) then
+      raise Exception.Create('répartir : la première ligne ne porte pas le nom de cet ordinateur');
+    if (Split.Rows[1].FirstEdit.Text <> IntToStr(Split.Machines[1].FirstSegment * kSegmentFrames)) or
+      (Split.Rows[2].LastLabel.Caption <> IntToStr(kFrames - 1)) then
+      raise Exception.Create('répartir : plages affichées incorrectes');
+  finally
+    Split.Free;
+  end;
+  if FileExists(ExtractFilePath(ParamStr(0)) + 'smoke-repartition.mp4' + kPartsSuffix + PathDelim + kStampName) then
+    raise Exception.Create('répartir : dossier des morceaux créé sans OK');
+  Resume := TResumePartsForm.Create(nil);
+  try
+    Resume.Prepare(nil);
+    if not Resume.rbWhole.Checked or Resume.rbMachine.Enabled or Resume.cbMachine.Enabled then
+      raise Exception.Create('reprendre : sans repartition.txt, toute la vidéo doit être choisie');
+    SetLength(Machines, 2);
+    Machines[0].Name := 'Autre';
+    Machines[0].FirstSegment := 0;
+    Machines[0].LastSegment := 9;
+    Machines[1].Name := LocalComputerName;
+    Machines[1].FirstSegment := 10;
+    Machines[1].LastSegment := 19;
+    Resume.Prepare(Machines);
+    if not Resume.rbMachine.Checked or (Resume.cbMachine.Items.Count <> 2) or not Resume.cbMachine.Enabled or
+      Resume.edFirst.Enabled then
+      raise Exception.Create('reprendre : avec repartition.txt, une machine doit être choisie');
+    if (LocalComputerName <> '') and (Resume.cbMachine.ItemIndex <> 1) then
+      raise Exception.Create('reprendre : la ligne de cette machine n''est pas présélectionnée');
+  finally
+    Resume.Free;
+  end;
+  FSmokeLog.Add('Fenêtres de répartition OK');
+end;
+
+{------------------------------------------------------------------------------}
+
 // Fenêtre « À propos » : version affichée, bouton de recherche, textes des résultats (sans ShowModal, sans réseau).
 procedure TMainForm.CheckAboutFormSmoke;
 var
@@ -1420,6 +1487,7 @@ begin
       CheckResetAllSmoke;
       CheckUpdateFormSmoke;
       CheckAboutFormSmoke;
+      CheckSplitFormsSmoke;
       CheckVideoFormSmoke;
       if not FHasSmokeFailure then
         Result := 0;

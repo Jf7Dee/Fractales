@@ -35,7 +35,9 @@ uses
   Fractal.VideoEncoder in 'src\Fractal.VideoEncoder.pas',
   Fractal.VideoRender in 'src\Fractal.VideoRender.pas',
   Fractal.VideoSplit in 'src\Fractal.VideoSplit.pas',
-  VideoSplitDlg in 'src\VideoSplitDlg.pas',
+  SplitCostFrm in 'src\SplitCostFrm.pas' {SplitCostForm},
+  SplitFrm in 'src\SplitFrm.pas' {SplitForm},
+  ResumePartsFrm in 'src\ResumePartsFrm.pas' {ResumePartsForm},
   VideoFrm in 'src\VideoFrm.pas' {VideoForm};
 
 {$R *.res}
