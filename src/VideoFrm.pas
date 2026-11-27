@@ -1340,6 +1340,7 @@ end;
 procedure TVideoForm.LogGeneration;
 var
   Entry: TGenerationLogEntry;
+  Times: TMachineTimes;
 begin
   if FIsPreview or (FOutputFile = '') or (FRenderer = nil) then
     Exit;
@@ -1364,7 +1365,19 @@ begin
     Entry.Outcome := goCancelled
   else
     Entry.Outcome := goFailed;
+  Entry.Machine := LocalComputerName;
+  Entry.Summary := '';
   try
+    // vidéo assemblée : le dossier des morceaux est effacé, ses journaux de machines ont été lus juste avant ;
+    // sinon la session va au journal de cette machine, qui voyage avec les morceaux
+    if FRenderer.IsSucceeded and FRenderer.IsWholeVideo then
+    begin
+      Times := Copy(FRenderer.MachineTimes);
+      AddMachineTime(Times, Entry);
+      Entry.Summary := MachineTimesText(Times);
+    end
+    else
+      AppendMachineLog(FOutputFile, Entry);
     AppendGenerationLog(FOutputFile, Entry);
   except
     on E: Exception do

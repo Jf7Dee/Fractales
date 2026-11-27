@@ -58,21 +58,6 @@ end;
 
 {------------------------------------------------------------------------------}
 
-// Le nom Windows de cet ordinateur ; vide s'il est illisible
-function LocalComputerName: string;
-var
-  Buffer: array[0..MAX_COMPUTERNAME_LENGTH] of Char;
-  Size: DWORD;
-begin
-  Size := Length(Buffer);
-  if GetComputerName(Buffer, Size) then
-    SetString(Result, Buffer, Size)
-  else
-    Result := '';
-end;
-
-{------------------------------------------------------------------------------}
-
 procedure SetupDialog(Dlg: TForm; const ACaption: string; AWidth, AHeight: Integer);
 begin
   Dlg.Caption := ACaption;

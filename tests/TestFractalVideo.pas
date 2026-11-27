@@ -117,6 +117,10 @@ type
     procedure TestVideoMaxIter;
     procedure TestGenerationLogText;
     procedure TestGenerationLogAppends;
+    procedure TestMachineLogFile;
+    procedure TestAppendMachineLog;
+    procedure TestReadMachineTimes;
+    procedure TestMachineTimesText;
     procedure TestRemainingSeconds;
     procedure TestResumeFillsGap;
     procedure TestRangeRendersOnlyItsSegments;
@@ -2242,6 +2246,22 @@ begin
   Result.RangeLastFrame := -1;
   Result.Outcome := goSucceeded;
   Result.ErrorMessage := '';
+  Result.Machine := '';
+  Result.Summary := '';
+end;
+
+{------------------------------------------------------------------------------}
+
+// Une session de Minutes minutes à partir de Hour heures le 2026-11-26, plage First..Last (-1 : toute la vidéo)
+function RangeEntry(Hour, Minutes, First, Last: Integer; const Machine: string): TGenerationLogEntry;
+begin
+  Result := SampleLogEntry;
+  Result.Machine := Machine;
+  Result.StartTime := EncodeDate(2026, 11, 26) + EncodeTime(Hour, 0, 0, 0);
+  Result.EndTime := Result.StartTime + Minutes / MinsPerDay;
+  Result.FirstFrame := Max(0, First);
+  Result.RangeFirstFrame := First;
+  Result.RangeLastFrame := Last;
 end;
 
 {------------------------------------------------------------------------------}
@@ -2272,6 +2292,22 @@ begin
   Check(Pos('  Plage : images 150 à 299'#13#10, GenerationLogText(E)) > 0, 'plage notée');
   Check(Pos(') : plage terminée', GenerationLogText(E)) > 0, 'plage terminée');
   CheckEquals(0, Pos('Plage', GenerationLogText(SampleLogEntry)), 'toute la vidéo : pas de ligne Plage');
+  E.FirstFrame := 150;
+  CheckEquals(0, Pos('reprise', GenerationLogText(E)), 'une plage qui commence à sa première image n''est pas reprise');
+  E.FirstFrame := 200;
+  Check(Pos('(reprise à l''image 200)', GenerationLogText(E)) > 0, 'plage reprise');
+
+  E := SampleLogEntry;
+  E.FirstFrame := 5400;
+  Check(Pos('5400 images (tous les morceaux déjà calculés)'#13#10, GenerationLogText(E)) > 0, 'assemblage seul');
+  E.FirstFrame := 0;
+  E.Machine := 'PC-BUREAU';
+  E.Summary := '  Machines :'#13#10;
+  CheckEquals('2026-11-19 22:14:05 → 2026-11-20 00:03:41 (1 h 49 min 36 s) : terminée'#13#10 +
+    '  Machine : PC-BUREAU'#13#10 +
+    '  Scénario : D:\Videos\testJulia.fscn'#13#10 +
+    '  Vidéo : Horizontal 16:9, 1920 × 1080, 5400 images'#13#10 +
+    '  Machines :'#13#10, GenerationLogText(E), 'machine et récapitulatif');
 
   E.StartTime := EncodeDate(2026, 11, 19) + EncodeTime(22, 0, 0, 0);
   E.EndTime := E.StartTime + EncodeTime(0, 0, 12, 0);
@@ -2282,6 +2318,123 @@ begin
   E.ErrorMessage := 'FFmpeg a échoué';
   CheckEquals('2026-11-19 22:00:00 → 2026-11-19 22:00:12 (12 s) : échec, FFmpeg a échoué',
     Copy(GenerationLogText(E), 1, Pos(#13#10, GenerationLogText(E)) - 1), 'échec');
+end;
+
+{------------------------------------------------------------------------------}
+
+procedure TTestVideoRender.TestMachineLogFile;
+begin
+  CheckEquals('D:\V\a.mp4.morceaux\journal-PC-BUREAU.log', MachineLogFile('D:\V\a.mp4', 'PC-BUREAU'));
+  CheckEquals('D:\V\a.mp4.morceaux\journal-inconnue.log', MachineLogFile('D:\V\a.mp4', ''), 'nom illisible');
+  CheckTrue(SameText(GetEnvironmentVariable('COMPUTERNAME'), LocalComputerName), 'nom Windows de cet ordinateur');
+end;
+
+{------------------------------------------------------------------------------}
+
+procedure TTestVideoRender.TestAppendMachineLog;
+var
+  Video: string;
+  E: TGenerationLogEntry;
+  T: TStringList;
+begin
+  Video := TestTempFolder + 'journalmachine.mp4';
+  RemovePartsFolder(Video);
+  E := SampleLogEntry;
+  E.Machine := 'PC1';
+  AppendMachineLog(Video, E);
+  CheckFalse(DirectoryExists(Video + kPartsSuffix), 'sans dossier des morceaux (vidéo assemblée), rien n''est créé');
+  ForceDirectories(Video + kPartsSuffix);
+  T := TStringList.Create;
+  try
+    AppendMachineLog(Video, E);
+    AppendMachineLog(Video, E);
+    T.LoadFromFile(MachineLogFile(Video, 'PC1'), TEncoding.UTF8);
+    CheckEquals(GenerationLogText(E) + #13#10 + GenerationLogText(E), T.Text, 'deux entrées séparées d''une ligne vide');
+  finally
+    T.Free;
+    RemovePartsFolder(Video);
+  end;
+end;
+
+{------------------------------------------------------------------------------}
+
+procedure TTestVideoRender.TestReadMachineTimes;
+var
+  Video: string;
+  E: TGenerationLogEntry;
+  Times: TMachineTimes;
+  T: TStringList;
+begin
+  Video := TestTempFolder + 'tempsmachines.mp4';
+  RemovePartsFolder(Video);
+  ForceDirectories(Video + kPartsSuffix);
+  try
+    E := RangeEntry(22, 20, 1000, 2799, 'PC2');
+    E.Outcome := goCancelled;
+    AppendMachineLog(Video, E);
+    E := RangeEntry(23, 40, 1000, 2799, 'PC2');
+    E.FirstFrame := 1400;
+    AppendMachineLog(Video, E);
+    AppendMachineLog(Video, RangeEntry(21, 90, 0, 999, 'PC1'));
+    E := RangeEntry(20, 5, -1, -1, 'PC3');
+    E.FirstFrame := 3000;
+    AppendMachineLog(Video, E);
+    T := TStringList.Create;
+    try
+      T.Text := '2026-11-26 21:00:00 → 2026-11-26 22:00:00 (1 h 0 min 00 s) : terminée';
+      T.SaveToFile(Video + kPartsSuffix + '\autre.log', TEncoding.UTF8);
+    finally
+      T.Free;
+    end;
+    Times := ReadMachineTimes(Video, 5400);
+    CheckEquals(3, Length(Times), 'un autre fichier .log n''est pas un journal de machine');
+    CheckEquals('PC1', Times[0].Name, 'dans l''ordre des images');
+    CheckEquals(90 * 60, Times[0].Seconds);
+    CheckEquals(0, Times[0].FirstFrame);
+    CheckEquals(999, Times[0].LastFrame);
+    CheckEquals(1, Times[0].Sessions);
+    CheckEquals('PC2', Times[1].Name);
+    CheckEquals(60 * 60, Times[1].Seconds, 'session interrompue comprise');
+    CheckEquals(2, Times[1].Sessions);
+    CheckEquals(1000, Times[1].FirstFrame, 'la plage, pas l''image de reprise');
+    CheckEquals(2799, Times[1].LastFrame);
+    CheckEquals('PC3', Times[2].Name);
+    CheckEquals(3000, Times[2].FirstFrame, 'toute la vidéo, reprise à l''image 3000');
+    CheckEquals(5399, Times[2].LastFrame);
+    CheckEquals(0, Length(ReadMachineTimes(TestTempFolder + 'absente.mp4', 5400)), 'pas de dossier des morceaux');
+  finally
+    RemovePartsFolder(Video);
+  end;
+end;
+
+{------------------------------------------------------------------------------}
+
+procedure TTestVideoRender.TestMachineTimesText;
+var
+  Times: TMachineTimes;
+  E: TGenerationLogEntry;
+begin
+  Times := nil;
+  AddMachineTime(Times, RangeEntry(21, 143, 0, 999, 'PC1'));
+  CheckEquals('', MachineTimesText(Times), 'une seule session : rien à récapituler');
+  AddMachineTime(Times, RangeEntry(22, 173, 1000, 2799, 'PC2'));
+  AddMachineTime(Times, RangeEntry(23, 10, 1000, 2799, 'pc2'));
+  CheckEquals(2, Length(Times), 'même machine, sans tenir compte de la casse');
+  // l'assemblage seul, sur PC1 : son temps compte, sa plage ne change pas
+  E := RangeEntry(5, 0, -1, -1, 'PC1');
+  E.FramesTotal := 2800;
+  E.FirstFrame := 2800;
+  E.EndTime := E.StartTime + 4 / SecsPerDay;
+  AddMachineTime(Times, E);
+  CheckEquals('  Machines :'#13#10 +
+    '    PC1 : images 0 à 999, 2 h 23 min 04 s (2 sessions)'#13#10 +
+    '    PC2 : images 1000 à 2799, 3 h 3 min 00 s (2 sessions)'#13#10 +
+    '  Temps de calcul total : 5 h 26 min 04 s'#13#10, MachineTimesText(Times));
+  Times := nil;
+  AddMachineTime(Times, E);
+  AddMachineTime(Times, E);
+  CheckEquals('  Machines :'#13#10 + '    PC1 : 8 s (2 sessions)'#13#10 + '  Temps de calcul total : 8 s'#13#10,
+    MachineTimesText(Times), 'aucune image calculée');
 end;
 
 {------------------------------------------------------------------------------}
@@ -2373,9 +2526,12 @@ begin
     CheckTrue(ReadInterruptedRender(OutFile, Read, L, Done), 'morceaux relus');
     CheckEquals(10, Done, 'morceaux 0 et 2, où qu''ils soient');
     Before := FFrames.Count;
+    AppendMachineLog(OutFile, RangeEntry(21, 30, 0, 4, 'AUTRE'));
     R := RunRange(Sc, Ffmpeg, OutFile, 0, -1);
     try
       CheckTrue(R.IsSucceeded, R.ErrorMessage);
+      CheckEquals(1, Length(R.MachineTimes), 'journaux des machines lus avant l''effacement des morceaux');
+      CheckEquals('AUTRE', R.MachineTimes[0].Name);
       CheckEquals(11, FFrames.Count - Before, 'morceaux 1, 3 et 4');
       CheckEquals(5, R.FirstFrame, 'première image calculée');
       CheckEquals(21, R.FramesDone);
