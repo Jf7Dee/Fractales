@@ -1205,6 +1205,9 @@ begin
     RefreshList(0);
     LaunchRender(R.IsPreview, R.OutputFile, Divisor, L.Palette, L.Mapping, IsBla, IsAdaptive, R.FirstSegment,
       R.LastSegment);
+    // un dossier copié d'une autre machine : le journal nomme quand même le scénario réparti
+    if FRenderScenarioFile = '' then
+      FRenderScenarioFile := SplitFileScenario(R.OutputFile + kPartsSuffix + PathDelim + kSplitFileName);
     Result := True;
   finally
     L.Free;
@@ -1525,7 +1528,7 @@ begin
   end;
   RequestSnapshot;  // moteur du moment ; couleurs de la fenêtre principale si le scénario n'en a pas
   if ShowSplitDialog(FScenario, RenderPalette, RenderMapping, FKernel, FIsBla, FIsAdaptive, FFfmpegExe,
-    dlgVideo.FileName) then
+    dlgVideo.FileName, FScenarioFile) then
     MessageDlg(Format(kMsgSplitReady, [dlgVideo.FileName + kPartsSuffix]), mtInformation, [mbOK], 0);
 end;
 
@@ -1545,7 +1548,10 @@ begin
   R.OutputFile := Copy(Folder, 1, Length(Folder) - Length(kPartsSuffix));  // la vidéo : le dossier sans .morceaux
   R.IsPreview := False;
   R.Divisor := 0;  // relu de la taille du tampon
-  R.ScenarioFile := '';  // un dossier copié n'a pas son .fscn : scénario non enregistré
+  // le .fscn noté par « Répartir » : repris s'il est sur ce disque (la machine qui a réparti), sinon non enregistré
+  R.ScenarioFile := SplitFileScenario(Folder + PathDelim + kSplitFileName);
+  if not FileExists(R.ScenarioFile) then
+    R.ScenarioFile := '';
   R.FirstSegment := First;
   R.LastSegment := Last;
   if not ResumeRender(R) then

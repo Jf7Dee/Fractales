@@ -40,10 +40,16 @@ procedure MoveSplitBoundary(var Machines: TSplitMachines; Index, NewFirstSegment
 function SplitSeconds(const Cost: array of Double; SegmentFrames, FirstSegment, LastSegment: Integer;
   Speed: Double; Smoothing: Integer): Double;
 
-// repartition.txt : UTF-8, une ligne par machine « Nom|Vitesse|PremièreImage|DernièreImage ». Les plages sont en
-// morceaux en mémoire et en images dans le fichier : FramesTotal borne la dernière image du dernier morceau
-procedure SaveSplitFile(const FileName: string; const Machines: TSplitMachines; SegmentFrames, FramesTotal: Integer);
+// repartition.txt : UTF-8, une ligne par machine « Nom|Vitesse|PremièreImage|DernièreImage », précédées de
+// « Scénario=fichier » si le scénario réparti est enregistré (ScenarioFile non vide). Les plages sont en morceaux en
+// mémoire et en images dans le fichier : FramesTotal borne la dernière image du dernier morceau
+procedure SaveSplitFile(const FileName: string; const Machines: TSplitMachines; SegmentFrames, FramesTotal: Integer;
+  const ScenarioFile: string);
 function LoadSplitFile(const FileName: string; SegmentFrames: Integer): TSplitMachines;
+
+// Le fichier du scénario réparti, lu de la ligne « Scénario= » de repartition.txt ; vide sans cette ligne, sans fichier
+// ou s'il est illisible. Le chemin est celui de la machine qui a réparti : ailleurs, il peut ne pas exister
+function SplitFileScenario(const FileName: string): string;
 
 // Vrai si des morceaux d'un autre rendu ne s'effacent qu'après confirmation : jamais pour un aperçu, qui n'est pas réparti
 function ShouldConfirmReplaceParts(IsPreview: Boolean): Boolean;
@@ -59,6 +65,7 @@ implementation
 
 const
   kSeparator = '|';
+  kScenarioKey = 'Scénario=';  // première ligne de repartition.txt : le scénario réparti
   kProbeCostFactor = 64;  // le profil est au huitième : 8 × 8 fois moins de pixels
 
 // Le coût cumulé jusqu'à la fin du morceau Segment (inclus)
@@ -157,7 +164,8 @@ end;
 
 {------------------------------------------------------------------------------}
 
-procedure SaveSplitFile(const FileName: string; const Machines: TSplitMachines; SegmentFrames, FramesTotal: Integer);
+procedure SaveSplitFile(const FileName: string; const Machines: TSplitMachines; SegmentFrames, FramesTotal: Integer;
+  const ScenarioFile: string);
 var
   Lines: TStringList;
   I: Integer;
@@ -166,6 +174,8 @@ begin
     raise EArgumentException.Create('SaveSplitFile : morceau sans image');
   Lines := TStringList.Create;
   try
+    if ScenarioFile <> '' then
+      Lines.Add(kScenarioKey + ScenarioFile);
     for I := 0 to High(Machines) do
       Lines.Add(Format('%s|%s|%d|%d', [StringReplace(Machines[I].Name, kSeparator, '/', [rfReplaceAll]),
         FloatToInvariant(Machines[I].Speed), Machines[I].FirstSegment * SegmentFrames,
@@ -195,7 +205,7 @@ begin
     Fields.StrictDelimiter := True;
     for I := 0 to Lines.Count - 1 do
     begin
-      if Trim(Lines[I]) = '' then
+      if (Trim(Lines[I]) = '') or (Copy(Lines[I], 1, Length(kScenarioKey)) = kScenarioKey) then
         Continue;
       Fields.DelimitedText := Lines[I];
       First := -1;
@@ -216,6 +226,35 @@ begin
     end;
   finally
     Fields.Free;
+    Lines.Free;
+  end;
+end;
+
+{------------------------------------------------------------------------------}
+
+function SplitFileScenario(const FileName: string): string;
+var
+  Lines: TStringList;
+  I: Integer;
+begin
+  Result := '';
+  if not FileExists(FileName) then
+    Exit;
+  Lines := TStringList.Create;
+  try
+    try
+      Lines.LoadFromFile(FileName, TEncoding.UTF8);
+    except
+      on E: Exception do
+        Exit;
+    end;
+    for I := 0 to Lines.Count - 1 do
+      if Copy(Lines[I], 1, Length(kScenarioKey)) = kScenarioKey then
+      begin
+        Result := Trim(Copy(Lines[I], Length(kScenarioKey) + 1, MaxInt));
+        Exit;
+      end;
+  finally
     Lines.Free;
   end;
 end;

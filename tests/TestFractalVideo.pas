@@ -2429,7 +2429,9 @@ begin
   CheckEquals('  Machines :'#13#10 +
     '    PC1 : images 0 à 999, 2 h 23 min 04 s (2 sessions)'#13#10 +
     '    PC2 : images 1000 à 2799, 3 h 3 min 00 s (2 sessions)'#13#10 +
-    '  Temps de calcul total : 5 h 26 min 04 s'#13#10, MachineTimesText(Times));
+    '  Temps de calcul total : 5 h 26 min 04 s'#13#10 +
+    '  Durée réelle du calcul : 2026-11-26 21:00:00 → 2026-11-27 00:53:00 (3 h 53 min 00 s)'#13#10,
+    MachineTimesText(Times), 'durée réelle : de la première à la dernière session qui calcule des images');
   Times := nil;
   AddMachineTime(Times, E);
   AddMachineTime(Times, E);
@@ -3212,12 +3214,17 @@ begin
   M[2].FirstSegment := 6;
   M[2].LastSegment := 9;
   FileName := IncludeTrailingPathDelimiter(GetEnvironmentVariable('TEMP')) + 'TestSplit_' + kSplitFileName;
-  SaveSplitFile(FileName, M, 10, 95);  // le dernier morceau n'a que 5 images
+  SaveSplitFile(FileName, M, 10, 95, 'D:\Scénarios\Plongée.fscn');  // le dernier morceau n'a que 5 images
   try
     R := LoadSplitFile(FileName, 10);
+    CheckEquals('D:\Scénarios\Plongée.fscn', SplitFileScenario(FileName), 'le scénario d''où vient la répartition');
+    SaveSplitFile(FileName, M, 10, 95, '');
+    CheckEquals('', SplitFileScenario(FileName), 'scénario non enregistré');
+    CheckEquals(3, Length(LoadSplitFile(FileName, 10)), 'sans ligne de scénario');
   finally
     SysUtils.DeleteFile(FileName);
   end;
+  CheckEquals('', SplitFileScenario(FileName), 'pas de fichier');
   CheckEquals(3, Length(R));
   for I := 0 to 2 do
   begin

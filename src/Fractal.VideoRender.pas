@@ -48,6 +48,7 @@ type
     Seconds: Integer;
     FirstFrame, LastFrame: Integer;  // images de ses sessions ; -1 si elle n'en a calculé aucune (assemblage seul)
     Sessions: Integer;
+    StartTime, EndTime: TDateTime;  // début et fin de ses sessions qui calculent des images ; 0 : aucune
   end;
   TMachineTimes = array of TMachineTime;
 
@@ -209,7 +210,8 @@ function ReadMachineTimes(const OutputFile: string; FramesTotal: Integer): TMach
 // Ajoute la session Entry au temps de sa machine, sans tenir compte de la casse du nom ; garde l'ordre des images
 procedure AddMachineTime(var Times: TMachineTimes; const Entry: TGenerationLogEntry);
 
-// Le récapitulatif par machine (plage, temps, sessions) et le temps de calcul total ; vide s'il n'y a qu'une session
+// Le récapitulatif par machine (plage, temps, sessions), le temps de calcul total et la durée réelle du calcul (de la
+// première à la dernière session qui calcule des images, les machines en parallèle) ; vide s'il n'y a qu'une session
 function MachineTimesText(const Times: TMachineTimes): string;
 
 implementation
@@ -1280,6 +1282,8 @@ begin
     Times[I].FirstFrame := -1;
     Times[I].LastFrame := -1;
     Times[I].Sessions := 0;
+    Times[I].StartTime := 0;
+    Times[I].EndTime := 0;
   end;
   Inc(Times[I].Seconds, Round((Entry.EndTime - Entry.StartTime) * SecsPerDay));
   Inc(Times[I].Sessions);
@@ -1288,6 +1292,10 @@ begin
     if (Times[I].FirstFrame < 0) or (First < Times[I].FirstFrame) then
       Times[I].FirstFrame := First;
     Times[I].LastFrame := Max(Times[I].LastFrame, Last);
+    if (Times[I].StartTime = 0) or (Entry.StartTime < Times[I].StartTime) then
+      Times[I].StartTime := Entry.StartTime;
+    if Entry.EndTime > Times[I].EndTime then
+      Times[I].EndTime := Entry.EndTime;
   end;
   // la première image ne fait que reculer : la machine remonte à sa place
   while (I > 0) and (Times[I - 1].FirstFrame > Times[I].FirstFrame) do
@@ -1305,14 +1313,22 @@ function MachineTimesText(const Times: TMachineTimes): string;
 var
   I, Sessions, Total: Integer;
   Name: string;
+  StartTime, EndTime: TDateTime;
 begin
   Result := '';
   Sessions := 0;
   Total := 0;
+  StartTime := 0;
+  EndTime := 0;
   for I := 0 to High(Times) do
   begin
     Inc(Sessions, Times[I].Sessions);
     Inc(Total, Times[I].Seconds);
+    if Times[I].StartTime = 0 then
+      Continue;
+    if (StartTime = 0) or (Times[I].StartTime < StartTime) then
+      StartTime := Times[I].StartTime;
+    EndTime := Max(EndTime, Times[I].EndTime);
   end;
   if Sessions < 2 then
     Exit;
@@ -1331,6 +1347,9 @@ begin
     Result := Result + #13#10;
   end;
   Result := Result + '  Temps de calcul total : ' + DurationText(Total) + #13#10;
+  if StartTime <> 0 then
+    Result := Result + Format('  Durée réelle du calcul : %s → %s (%s)', [FormatDateTime(kLogStamp, StartTime),
+      FormatDateTime(kLogStamp, EndTime), DurationText(Round((EndTime - StartTime) * SecsPerDay))]) + #13#10;
 end;
 
 {------------------------------------------------------------------------------}

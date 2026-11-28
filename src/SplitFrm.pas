@@ -50,6 +50,7 @@ type
     FIsUpdating: Boolean;
     FOutputFile: string;
     FStampText: string;
+    FScenarioFile: string;
     function MachineCount: Integer;
     procedure Repropose;
     procedure RefreshRows;
@@ -64,13 +65,16 @@ type
       StampText: string);
     property Machines: TSplitMachines read FMachines;
     property Rows[Index: Integer]: TMachineRow read GetRow;
+    // le fichier du scénario réparti, écrit dans repartition.txt ; vide : scénario non enregistré
+    property ScenarioFile: string read FScenarioFile write FScenarioFile;
   end;
 
 // Calcule le profil de coût de la vidéo (progression et bouton Annuler), montre les plages proposées par machine, et
 // à la validation crée le dossier des morceaux de OutputFile avec son tampon et repartition.txt. Aucune image n'est
-// calculée. Faux si l'utilisateur annule, si le profil échoue, ou si le dossier existe avec le tampon d'un autre rendu
+// calculée. Faux si l'utilisateur annule, si le profil échoue, ou si le dossier existe avec le tampon d'un autre rendu.
+// ScenarioFile : le fichier du scénario, vide s'il n'est pas enregistré
 function ShowSplitDialog(Scenario: TVideoScenario; Palette: TGradientPalette; const Mapping: TColorMapping;
-  Kernel: TEngineKernelType; IsBla, IsAdaptive: Boolean; const FfmpegExe, OutputFile: string): Boolean;
+  Kernel: TEngineKernelType; IsBla, IsAdaptive: Boolean; const FfmpegExe, OutputFile, ScenarioFile: string): Boolean;
 
 implementation
 
@@ -341,7 +345,8 @@ begin
   try
     if not PrepareFolder then
       Exit;
-    SaveSplitFile(FOutputFile + kPartsSuffix + PathDelim + kSplitFileName, FMachines, kSegmentFrames, FFramesTotal);
+    SaveSplitFile(FOutputFile + kPartsSuffix + PathDelim + kSplitFileName, FMachines, kSegmentFrames, FFramesTotal,
+      FScenarioFile);
   except
     on E: Exception do
     begin
@@ -355,7 +360,7 @@ end;
 {------------------------------------------------------------------------------}
 
 function ShowSplitDialog(Scenario: TVideoScenario; Palette: TGradientPalette; const Mapping: TColorMapping;
-  Kernel: TEngineKernelType; IsBla, IsAdaptive: Boolean; const FfmpegExe, OutputFile: string): Boolean;
+  Kernel: TEngineKernelType; IsBla, IsAdaptive: Boolean; const FfmpegExe, OutputFile, ScenarioFile: string): Boolean;
 var
   Renderer: TVideoRenderer;
   CostForm: TSplitCostForm;
@@ -395,6 +400,7 @@ begin
   Form := TSplitForm.Create(nil);
   try
     Form.Prepare(Scenario.TotalFrames, Scenario.Smoothing, Cost, OutputFile, StampText);
+    Form.ScenarioFile := ScenarioFile;
     Result := Form.ShowModal = mrOk;
   finally
     Form.Free;
