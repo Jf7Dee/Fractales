@@ -38,7 +38,19 @@ type
     RangeFirstFrame, RangeLastFrame: Integer;  // plage d'images rendue ; -1 = toute la vidéo
     Outcome: TGenerationOutcome;
     ErrorMessage: string;
+    Machine: string;  // nom Windows de la machine qui calcule ; vide : pas de ligne Machine
+    Summary: string;  // récapitulatif ajouté à la fin de l'entrée (MachineTimesText) ; vide : aucun
   end;
+
+  // Le temps de calcul d'une machine sur une vidéo, ses sessions additionnées
+  TMachineTime = record
+    Name: string;
+    Seconds: Integer;
+    FirstFrame, LastFrame: Integer;  // images de ses sessions ; -1 si elle n'en a calculé aucune (assemblage seul)
+    Sessions: Integer;
+    StartTime, EndTime: TDateTime;  // début et fin de ses sessions qui calculent des images ; 0 : aucune
+  end;
+  TMachineTimes = array of TMachineTime;
 
   TVideoRenderer = class(TThread)
   private
@@ -63,6 +75,7 @@ type
     FFirstSegment, FLastSegment: Integer;  // la plage de morceaux à rendre
     FFramesInRange: Integer;
     FIsWholeVideo: Boolean;
+    FMachineTimes: TMachineTimes;
     FPlan: array of Integer;  // les images à calculer dans cette session, dans l'ordre : celles des morceaux absents
     FPlanCount: Integer;      // Length(FPlan), lu par l'estimation
     FPlanDone: Integer;       // images de FPlan faites
@@ -115,6 +128,8 @@ type
     property FramesDone: Integer read FFramesDone;  // images de la plage faites : morceaux présents, puis calculées
     property FramesInRange: Integer read FFramesInRange;
     property IsWholeVideo: Boolean read FIsWholeVideo;  // la plage couvre toute la vidéo : elle sera assemblée
+    // les journaux des machines, lus à l'assemblage juste avant l'effacement du dossier des morceaux
+    property MachineTimes: TMachineTimes read FMachineTimes;
     property RenderCount: Integer read FRenderCount;  // images réellement calculées (pauses réutilisées)
     property IsProfiling: Boolean read FIsProfiling;   // pré-calcul du profil de coût en cours
     property ProbesDone: Integer read FProbesDone;
@@ -177,6 +192,27 @@ function ReadInterruptedRender(const OutputFile: string; Scenario: TVideoScenari
 function GenerationLogFile(const OutputFile: string): string;
 function GenerationLogText(const Entry: TGenerationLogEntry): string;
 procedure AppendGenerationLog(const OutputFile: string; const Entry: TGenerationLogEntry);
+
+// Le nom Windows de cet ordinateur ; vide s'il est illisible
+function LocalComputerName: string;
+
+// Journal d'une machine, dans le dossier des morceaux de OutputFile : il voyage avec les morceaux copiés, et les
+// journaux de machines différentes ne s'écrasent pas quand les dossiers sont rassemblés
+function MachineLogFile(const OutputFile, Machine: string): string;
+
+// Ajoute Entry au journal de la machine Entry.Machine ; rien si le dossier des morceaux n'existe pas (vidéo assemblée)
+procedure AppendMachineLog(const OutputFile: string; const Entry: TGenerationLogEntry);
+
+// Les temps des journaux de machines du dossier des morceaux de OutputFile, dans l'ordre des images ; une vidéo de
+// FramesTotal images
+function ReadMachineTimes(const OutputFile: string; FramesTotal: Integer): TMachineTimes;
+
+// Ajoute la session Entry au temps de sa machine, sans tenir compte de la casse du nom ; garde l'ordre des images
+procedure AddMachineTime(var Times: TMachineTimes; const Entry: TGenerationLogEntry);
+
+// Le récapitulatif par machine (plage, temps, sessions), le temps de calcul total et la durée réelle du calcul (de la
+// première à la dernière session qui calcule des images, les machines en parallèle) ; vide s'il n'y a qu'une session
+function MachineTimesText(const Times: TMachineTimes): string;
 
 implementation
 
@@ -581,6 +617,7 @@ begin
     SetPipe(nil);
     Pipe.Free;
   end;
+  FMachineTimes := ReadMachineTimes(FOutputFile, FFramesTotal);
   RemovePartsFolder(FOutputFile);
 end;
 
@@ -991,11 +1028,17 @@ end;
 
 {------------------------------------------------------------------------------}
 
-function GenerationLogText(const Entry: TGenerationLogEntry): string;
 const
-  kStamp = 'yyyy-mm-dd hh:nn:ss';
+  kLogStamp = 'yyyy-mm-dd hh:nn:ss';
+  kLogResumed = '(reprise à l''image ';
+  kLogAllPartsDone = '(tous les morceaux déjà calculés)';
+  kLogRange = '  Plage : images ';
+  kMachineLogPrefix = 'journal-';
+  kUnknownMachine = 'inconnue';
+
+function GenerationLogText(const Entry: TGenerationLogEntry): string;
 var
-  Outcome, Scenario, Resumed, Range: string;
+  Outcome, Scenario, Resumed, Range, Machine: string;
   Width, Height: Integer;
   IsPartial: Boolean;
 begin
@@ -1010,28 +1053,34 @@ begin
   Scenario := Entry.ScenarioFile;
   if Scenario = '' then
     Scenario := '(non enregistré)';
+  // une plage commence à sa première image : ce n'est une reprise que si elle commence plus loin
   Resumed := '';
-  if Entry.FirstFrame > 0 then
-    Resumed := Format(' (reprise à l''image %d)', [Entry.FirstFrame]);
+  if (Entry.FramesTotal > 0) and (Entry.FirstFrame >= Entry.FramesTotal) then
+    Resumed := ' ' + kLogAllPartsDone
+  else if (Entry.FirstFrame > 0) and (not IsPartial or (Entry.FirstFrame > Entry.RangeFirstFrame)) then
+    Resumed := Format(' %s%d)', [kLogResumed, Entry.FirstFrame]);
   Range := '';
   if IsPartial then
-    Range := Format('  Plage : images %d à %d', [Entry.RangeFirstFrame, Entry.RangeLastFrame]) + #13#10;
+    Range := Format('%s%d à %d', [kLogRange, Entry.RangeFirstFrame, Entry.RangeLastFrame]) + #13#10;
+  Machine := '';
+  if Entry.Machine <> '' then
+    Machine := '  Machine : ' + Entry.Machine + #13#10;
   VideoFormatSize(Entry.VideoFormat, Width, Height);
-  Result := Format('%s → %s (%s) : %s', [FormatDateTime(kStamp, Entry.StartTime), FormatDateTime(kStamp, Entry.EndTime),
-      DurationText(Round((Entry.EndTime - Entry.StartTime) * SecsPerDay)), Outcome]) + #13#10 +
+  Result := Format('%s → %s (%s) : %s', [FormatDateTime(kLogStamp, Entry.StartTime),
+      FormatDateTime(kLogStamp, Entry.EndTime), DurationText(Round((Entry.EndTime - Entry.StartTime) * SecsPerDay)),
+      Outcome]) + #13#10 + Machine +
     '  Scénario : ' + Scenario + #13#10 +
     Format('  Vidéo : %s, %d × %d, %d images%s', [VideoFormatName(Entry.VideoFormat), Width, Height,
-      Entry.FramesTotal, Resumed]) + #13#10 + Range;
+      Entry.FramesTotal, Resumed]) + #13#10 + Range + Entry.Summary;
 end;
 
 {------------------------------------------------------------------------------}
 
-procedure AppendGenerationLog(const OutputFile: string; const Entry: TGenerationLogEntry);
+// Ajoute une entrée à un journal, séparée de la précédente par une ligne vide
+procedure AppendLogText(const FileName, Text: string);
 var
   T: TStringList;
-  FileName: string;
 begin
-  FileName := GenerationLogFile(OutputFile);
   T := TStringList.Create;
   try
     if FileExists(FileName) then
@@ -1039,11 +1088,268 @@ begin
       T.LoadFromFile(FileName, TEncoding.UTF8);
       T.Add('');
     end;
-    T.Text := T.Text + GenerationLogText(Entry);
+    T.Text := T.Text + Text;
     T.SaveToFile(FileName, TEncoding.UTF8);
   finally
     T.Free;
   end;
+end;
+
+{------------------------------------------------------------------------------}
+
+procedure AppendGenerationLog(const OutputFile: string; const Entry: TGenerationLogEntry);
+begin
+  AppendLogText(GenerationLogFile(OutputFile), GenerationLogText(Entry));
+end;
+
+{------------------------------------------------------------------------------}
+
+function LocalComputerName: string;
+var
+  Buffer: array[0..MAX_COMPUTERNAME_LENGTH] of Char;
+  Size: DWORD;
+begin
+  Size := Length(Buffer);
+  if GetComputerName(Buffer, Size) then
+    SetString(Result, Buffer, Size)
+  else
+    Result := '';
+end;
+
+{------------------------------------------------------------------------------}
+
+function MachineLogFile(const OutputFile, Machine: string): string;
+var
+  Name: string;
+begin
+  Name := Trim(Machine);
+  if Name = '' then
+    Name := kUnknownMachine;
+  Result := OutputFile + kPartsSuffix + PathDelim + kMachineLogPrefix + Name + '.log';
+end;
+
+{------------------------------------------------------------------------------}
+
+procedure AppendMachineLog(const OutputFile: string; const Entry: TGenerationLogEntry);
+begin
+  if DirectoryExists(OutputFile + kPartsSuffix) then
+    AppendLogText(MachineLogFile(OutputFile, Entry.Machine), GenerationLogText(Entry));
+end;
+
+{------------------------------------------------------------------------------}
+
+// Une date du journal, aaaa-mm-jj hh:nn:ss
+function TryReadLogStamp(const S: string; out Value: TDateTime): Boolean;
+var
+  Y, Mo, D, H, Mi, Se: Integer;
+  DatePart, TimePart: TDateTime;
+begin
+  Y := StrToIntDef(Copy(S, 1, 4), -1);
+  Mo := StrToIntDef(Copy(S, 6, 2), -1);
+  D := StrToIntDef(Copy(S, 9, 2), -1);
+  H := StrToIntDef(Copy(S, 12, 2), -1);
+  Mi := StrToIntDef(Copy(S, 15, 2), -1);
+  Se := StrToIntDef(Copy(S, 18, 2), -1);
+  Result := (Length(S) = Length(kLogStamp)) and (Y >= 0) and (Mo >= 0) and (D >= 0) and (H >= 0) and (Mi >= 0) and
+    (Se >= 0) and TryEncodeDate(Y, Mo, D, DatePart) and TryEncodeTime(H, Mi, Se, 0, TimePart);
+  if Result then
+    Value := DatePart + TimePart;
+end;
+
+{------------------------------------------------------------------------------}
+
+// Le début et la fin d'une session, lus sur la première ligne de son entrée : « début → fin (durée) : issue »
+function TryReadSessionTimes(const Line: string; out StartTime, EndTime: TDateTime): Boolean;
+const
+  kArrow = ' → ';
+var
+  N: Integer;
+begin
+  N := Length(kLogStamp);
+  Result := (Copy(Line, N + 1, Length(kArrow)) = kArrow) and TryReadLogStamp(Copy(Line, 1, N), StartTime) and
+    TryReadLogStamp(Copy(Line, N + Length(kArrow) + 1, N), EndTime);
+end;
+
+{------------------------------------------------------------------------------}
+
+// Les sessions du journal FileName de la machine Machine, écrit par AppendMachineLog ; un journal illisible est sauté
+procedure AddMachineLogTimes(var Times: TMachineTimes; const FileName, Machine: string; FramesTotal: Integer);
+var
+  Lines: TStringList;
+  E: TGenerationLogEntry;
+  I, P: Integer;
+  Line: string;
+  StartTime, EndTime: TDateTime;
+  IsInEntry: Boolean;
+begin
+  Lines := TStringList.Create;
+  try
+    try
+      Lines.LoadFromFile(FileName, TEncoding.UTF8);
+    except
+      on Ex: Exception do
+        Exit;
+    end;
+    IsInEntry := False;
+    for I := 0 to Lines.Count - 1 do
+    begin
+      Line := Lines[I];
+      if TryReadSessionTimes(Line, StartTime, EndTime) then
+      begin
+        if IsInEntry then
+          AddMachineTime(Times, E);
+        IsInEntry := True;
+        E.StartTime := StartTime;
+        E.EndTime := EndTime;
+        E.Machine := Machine;
+        E.FramesTotal := FramesTotal;
+        E.FirstFrame := 0;
+        E.RangeFirstFrame := -1;
+        E.RangeLastFrame := -1;
+      end
+      else if not IsInEntry then
+        Continue
+      else if Copy(Line, 1, Length(kLogRange)) = kLogRange then
+      begin
+        Line := Copy(Line, Length(kLogRange) + 1, MaxInt);
+        P := Pos(' à ', Line);
+        E.RangeFirstFrame := StrToIntDef(Copy(Line, 1, P - 1), -1);
+        E.RangeLastFrame := StrToIntDef(Copy(Line, P + 3, MaxInt), -1);
+      end
+      else if Pos(kLogAllPartsDone, Line) > 0 then
+        E.FirstFrame := FramesTotal
+      else if Pos(kLogResumed, Line) > 0 then
+      begin
+        Line := Copy(Line, Pos(kLogResumed, Line) + Length(kLogResumed), MaxInt);
+        E.FirstFrame := StrToIntDef(Copy(Line, 1, Pos(')', Line) - 1), 0);
+      end;
+    end;
+    if IsInEntry then
+      AddMachineTime(Times, E);
+  finally
+    Lines.Free;
+  end;
+end;
+
+{------------------------------------------------------------------------------}
+
+function ReadMachineTimes(const OutputFile: string; FramesTotal: Integer): TMachineTimes;
+var
+  Folder: string;
+  Found: TSearchRec;
+begin
+  Result := nil;
+  Folder := OutputFile + kPartsSuffix + PathDelim;
+  if FindFirst(Folder + kMachineLogPrefix + '*.log', faAnyFile and not faDirectory, Found) = 0 then
+  try
+    repeat
+      AddMachineLogTimes(Result, Folder + Found.Name, Copy(Found.Name, Length(kMachineLogPrefix) + 1,
+        Length(Found.Name) - Length(kMachineLogPrefix) - Length('.log')), FramesTotal);
+    until FindNext(Found) <> 0;
+  finally
+    SysUtils.FindClose(Found);
+  end;
+end;
+
+{------------------------------------------------------------------------------}
+
+procedure AddMachineTime(var Times: TMachineTimes; const Entry: TGenerationLogEntry);
+var
+  I, First, Last: Integer;
+  Item: TMachineTime;
+begin
+  // les images de la session : sa plage ; pour toute la vidéo, de l'image de reprise à la fin ; aucune si tout était fait
+  First := -1;
+  Last := -1;
+  if (Entry.RangeFirstFrame >= 0) and (Entry.RangeLastFrame >= 0) then
+  begin
+    First := Entry.RangeFirstFrame;
+    Last := Entry.RangeLastFrame;
+  end
+  else if Entry.FirstFrame < Entry.FramesTotal then
+  begin
+    First := Entry.FirstFrame;
+    Last := Entry.FramesTotal - 1;
+  end;
+  I := 0;
+  while (I < Length(Times)) and not SameText(Times[I].Name, Trim(Entry.Machine)) do
+    Inc(I);
+  if I = Length(Times) then
+  begin
+    SetLength(Times, I + 1);
+    Times[I].Name := Trim(Entry.Machine);
+    Times[I].Seconds := 0;
+    Times[I].FirstFrame := -1;
+    Times[I].LastFrame := -1;
+    Times[I].Sessions := 0;
+    Times[I].StartTime := 0;
+    Times[I].EndTime := 0;
+  end;
+  Inc(Times[I].Seconds, Round((Entry.EndTime - Entry.StartTime) * SecsPerDay));
+  Inc(Times[I].Sessions);
+  if First >= 0 then
+  begin
+    if (Times[I].FirstFrame < 0) or (First < Times[I].FirstFrame) then
+      Times[I].FirstFrame := First;
+    Times[I].LastFrame := Max(Times[I].LastFrame, Last);
+    if (Times[I].StartTime = 0) or (Entry.StartTime < Times[I].StartTime) then
+      Times[I].StartTime := Entry.StartTime;
+    if Entry.EndTime > Times[I].EndTime then
+      Times[I].EndTime := Entry.EndTime;
+  end;
+  // la première image ne fait que reculer : la machine remonte à sa place
+  while (I > 0) and (Times[I - 1].FirstFrame > Times[I].FirstFrame) do
+  begin
+    Item := Times[I - 1];
+    Times[I - 1] := Times[I];
+    Times[I] := Item;
+    Dec(I);
+  end;
+end;
+
+{------------------------------------------------------------------------------}
+
+function MachineTimesText(const Times: TMachineTimes): string;
+var
+  I, Sessions, Total: Integer;
+  Name: string;
+  StartTime, EndTime: TDateTime;
+begin
+  Result := '';
+  Sessions := 0;
+  Total := 0;
+  StartTime := 0;
+  EndTime := 0;
+  for I := 0 to High(Times) do
+  begin
+    Inc(Sessions, Times[I].Sessions);
+    Inc(Total, Times[I].Seconds);
+    if Times[I].StartTime = 0 then
+      Continue;
+    if (StartTime = 0) or (Times[I].StartTime < StartTime) then
+      StartTime := Times[I].StartTime;
+    EndTime := Max(EndTime, Times[I].EndTime);
+  end;
+  if Sessions < 2 then
+    Exit;
+  Result := '  Machines :'#13#10;
+  for I := 0 to High(Times) do
+  begin
+    Name := Times[I].Name;
+    if Name = '' then
+      Name := kUnknownMachine;
+    Result := Result + '    ' + Name + ' : ';
+    if Times[I].FirstFrame >= 0 then
+      Result := Result + Format('images %d à %d, ', [Times[I].FirstFrame, Times[I].LastFrame]);
+    Result := Result + DurationText(Times[I].Seconds);
+    if Times[I].Sessions > 1 then
+      Result := Result + Format(' (%d sessions)', [Times[I].Sessions]);
+    Result := Result + #13#10;
+  end;
+  Result := Result + '  Temps de calcul total : ' + DurationText(Total) + #13#10;
+  if StartTime <> 0 then
+    Result := Result + Format('  Durée réelle du calcul : %s → %s (%s)', [FormatDateTime(kLogStamp, StartTime),
+      FormatDateTime(kLogStamp, EndTime), DurationText(Round((EndTime - StartTime) * SecsPerDay))]) + #13#10;
 end;
 
 {------------------------------------------------------------------------------}
