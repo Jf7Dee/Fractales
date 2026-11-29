@@ -206,8 +206,8 @@ function MachineLogFile(const OutputFile, Machine: string): string;
 procedure AppendMachineLog(const OutputFile: string; const Entry: TGenerationLogEntry);
 
 // Les temps des journaux de machines du dossier des morceaux de OutputFile, dans l'ordre des images ; une vidéo de
-// FramesTotal images. La vitesse donnée et le temps estimé de chaque machine viennent de son repartition.txt, s'il
-// existe
+// FramesTotal images. La vitesse donnée et le temps estimé de chaque machine viennent de la ligne de repartition.txt
+// qui a exactement sa plage, s'il existe
 function ReadMachineTimes(const OutputFile: string; FramesTotal: Integer): TMachineTimes;
 
 // Ajoute la session Entry au temps de sa machine, sans tenir compte de la casse du nom ; garde l'ordre des images
@@ -1267,9 +1267,11 @@ begin
     on E: Exception do
       Exit;  // illisible : le récapitulatif reste sans estimation
   end;
+  // rattachée par sa plage, pas par son nom : celui tapé dans « Répartir » n'est pas forcément le nom Windows
   for I := 0 to High(Result) do
     for J := 0 to High(Split) do
-      if SameText(Trim(Split[J].Name), Result[I].Name) then
+      if (Result[I].FirstFrame = Split[J].FirstSegment * kSegmentFrames) and
+        (Result[I].LastFrame = Min((Split[J].LastSegment + 1) * kSegmentFrames, FramesTotal) - 1) then
       begin
         Result[I].Speed := Split[J].Speed;
         Result[I].EstimatedSeconds := Split[J].EstimatedSeconds;

@@ -2405,17 +2405,18 @@ begin
     CheckEquals(0, Times[0].EstimatedSeconds, 1e-9, 'sans repartition.txt : pas d''estimation');
     T := TStringList.Create;
     try
-      T.Text := 'Scénario=x.fscn'#13#10'pc1|2|0|999|3600'#13#10'PC2|1.5|1000|2799|7200'#13#10'Autre|1|2800|5399|60';
+      T.Text := 'Scénario=x.fscn'#13#10'Rapide|2|0|999|3600'#13#10'Lente|1.5|1000|2799|7200'#13#10 +
+        'Autre|1|2800|5399|60';
       T.SaveToFile(Video + kPartsSuffix + PathDelim + kSplitFileName, TEncoding.UTF8);
     finally
       T.Free;
     end;
     Times := ReadMachineTimes(Video, 5400);
-    CheckEquals(3600, Times[0].EstimatedSeconds, 1e-9, 'estimation de la machine, sans tenir compte de la casse');
+    CheckEquals(3600, Times[0].EstimatedSeconds, 1e-9, 'estimation de la ligne de même plage, quel que soit son nom');
     CheckEquals(2, Times[0].Speed, 1e-9, 'vitesse donnée');
     CheckEquals(7200, Times[1].EstimatedSeconds, 1e-9);
     CheckEquals(1.5, Times[1].Speed, 1e-9);
-    CheckEquals(0, Times[2].EstimatedSeconds, 1e-9, 'PC3 n''est pas dans repartition.txt');
+    CheckEquals(0, Times[2].EstimatedSeconds, 1e-9, 'PC3 (3000 à 5399) n''a la plage d''aucune ligne');
     CheckEquals(0, Length(ReadMachineTimes(TestTempFolder + 'absente.mp4', 5400)), 'pas de dossier des morceaux');
   finally
     RemovePartsFolder(Video);
