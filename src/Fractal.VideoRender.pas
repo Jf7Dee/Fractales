@@ -1040,6 +1040,8 @@ const
   kLogStamp = 'yyyy-mm-dd hh:nn:ss';
   kLogResumed = '(reprise à l''image ';
   kLogAllPartsDone = '(tous les morceaux déjà calculés)';
+  kLogCancelled = ' : interrompue, ';
+  kLogFramesDone = ' images faites';
   kLogRange = '  Plage : images ';
   kMachineLogPrefix = 'journal-';
   kUnknownMachine = 'inconnue';
@@ -1054,7 +1056,7 @@ begin
   case Entry.Outcome of
     goSucceeded: if IsPartial then Outcome := 'plage terminée' else Outcome := 'terminée';
     // FramesDone est un compte d'images faites (morceaux déjà présents compris), pas un numéro d'image
-    goCancelled: Outcome := Format('interrompue, %d images faites', [Entry.FramesDone]);
+    goCancelled: Outcome := Format('interrompue, %d' + kLogFramesDone, [Entry.FramesDone]);
   else
     Outcome := 'échec, ' + Entry.ErrorMessage;
   end;
@@ -1214,6 +1216,15 @@ begin
         E.FirstFrame := 0;
         E.RangeFirstFrame := -1;
         E.RangeLastFrame := -1;
+        E.Outcome := goSucceeded;
+        E.FramesDone := 0;
+        P := Pos(kLogCancelled, Line);
+        if P > 0 then
+        begin
+          E.Outcome := goCancelled;
+          Line := Copy(Line, P + Length(kLogCancelled), MaxInt);
+          E.FramesDone := StrToIntDef(Copy(Line, 1, Pos(kLogFramesDone, Line) - 1), 0);
+        end;
       end
       else if not IsInEntry then
         Continue
@@ -1286,7 +1297,8 @@ var
   I, First, Last: Integer;
   Item: TMachineTime;
 begin
-  // les images de la session : sa plage ; pour toute la vidéo, de l'image de reprise à la fin ; aucune si tout était fait
+  // les images de la session : sa plage ; pour toute la vidéo, de l'image de reprise à la fin ; aucune si tout était
+  // fait, ou si elle a été interrompue sans rien calculer
   First := -1;
   Last := -1;
   if (Entry.RangeFirstFrame >= 0) and (Entry.RangeLastFrame >= 0) then
@@ -1294,7 +1306,8 @@ begin
     First := Entry.RangeFirstFrame;
     Last := Entry.RangeLastFrame;
   end
-  else if Entry.FirstFrame < Entry.FramesTotal then
+  else if (Entry.FirstFrame < Entry.FramesTotal) and
+    not ((Entry.Outcome = goCancelled) and (Entry.FramesDone <= Entry.FirstFrame)) then
   begin
     First := Entry.FirstFrame;
     Last := Entry.FramesTotal - 1;

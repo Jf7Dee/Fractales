@@ -120,6 +120,7 @@ type
     procedure TestMachineLogFile;
     procedure TestAppendMachineLog;
     procedure TestReadMachineTimes;
+    procedure TestEmptyResumeComputesNothing;
     procedure TestMachineTimesText;
     procedure TestRemainingSeconds;
     procedure TestResumeFillsGap;
@@ -2421,6 +2422,52 @@ begin
   finally
     RemovePartsFolder(Video);
   end;
+end;
+
+{------------------------------------------------------------------------------}
+
+// « Toute la vidéo » reprise à l'image 2800 avant l'arrivée des morceaux des autres machines, interrompue sans rien
+// calculer : son temps compte, mais ni sa plage ni sa durée (cas réel du 2026-11-29)
+procedure TTestVideoRender.TestEmptyResumeComputesNothing;
+var
+  Video: string;
+  E: TGenerationLogEntry;
+  Times: TMachineTimes;
+begin
+  Video := TestTempFolder + 'reprisevide.mp4';
+  RemovePartsFolder(Video);
+  ForceDirectories(Video + kPartsSuffix);
+  try
+    AppendMachineLog(Video, RangeEntry(10, 140, 0, 999, 'PC1'));
+    E := RangeEntry(13, 1, -1, -1, 'PC1');
+    E.FirstFrame := 2800;
+    E.FramesDone := 2800;
+    E.Outcome := goCancelled;
+    AppendMachineLog(Video, E);
+    E := RangeEntry(14, 1, -1, -1, 'PC1');
+    E.FirstFrame := 5400;
+    AppendMachineLog(Video, E);
+    Times := ReadMachineTimes(Video, 5400);
+    CheckEquals(1, Length(Times));
+    CheckEquals(0, Times[0].FirstFrame);
+    CheckEquals(999, Times[0].LastFrame, 'la reprise interrompue n''a calculé aucune image');
+    CheckEquals(3, Times[0].Sessions);
+    CheckEquals(142 * 60, Times[0].Seconds, 'son temps compte');
+    CheckEquals(140 * 60, Times[0].FrameSeconds, 'mais pas dans la vitesse');
+    CheckEquals(EncodeDate(2026, 11, 26) + EncodeTime(12, 20, 0, 0), Times[0].EndTime, 1 / SecsPerDay,
+      'ni dans la durée réelle');
+  finally
+    RemovePartsFolder(Video);
+  end;
+  // interrompue après avoir calculé des images : elle compte
+  E := RangeEntry(13, 30, -1, -1, 'PC1');
+  E.FirstFrame := 2800;
+  E.FramesDone := 3000;
+  E.Outcome := goCancelled;
+  Times := nil;
+  AddMachineTime(Times, E);
+  CheckEquals(2800, Times[0].FirstFrame);
+  CheckEquals(30 * 60, Times[0].FrameSeconds);
 end;
 
 {------------------------------------------------------------------------------}
