@@ -341,6 +341,8 @@ begin
     if FMachines[I].Name = '' then
       FMachines[I].Name := Format('Machine %d', [I + 1]);
     FMachines[I].Speed := FSpeeds[I];
+    FMachines[I].EstimatedSeconds := SplitSeconds(FCost, kSegmentFrames, FMachines[I].FirstSegment,
+      FMachines[I].LastSegment, FSpeeds[I], FSmoothing);  // gardé pour comparer au temps réel à l'assemblage
   end;
   try
     if not PrepareFolder then

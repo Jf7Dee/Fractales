@@ -17,6 +17,7 @@ type
     Name: string;
     Speed: Double;  // vitesse relative : 2 = deux fois plus rapide que 1
     FirstSegment, LastSegment: Integer;
+    EstimatedSeconds: Double;  // temps estimé de la plage (SplitSeconds) ; 0 : inconnu
   end;
 
   TSplitMachines = array of TSplitMachine;
@@ -40,7 +41,8 @@ procedure MoveSplitBoundary(var Machines: TSplitMachines; Index, NewFirstSegment
 function SplitSeconds(const Cost: array of Double; SegmentFrames, FirstSegment, LastSegment: Integer;
   Speed: Double; Smoothing: Integer): Double;
 
-// repartition.txt : UTF-8, une ligne par machine « Nom|Vitesse|PremièreImage|DernièreImage », précédées de
+// repartition.txt : UTF-8, une ligne par machine « Nom|Vitesse|PremièreImage|DernièreImage|SecondesEstimées »
+// (le dernier champ est absent des fichiers plus anciens : 0, inconnu), précédées de
 // « Scénario=fichier » si le scénario réparti est enregistré (ScenarioFile non vide). Les plages sont en morceaux en
 // mémoire et en images dans le fichier : FramesTotal borne la dernière image du dernier morceau
 procedure SaveSplitFile(const FileName: string; const Machines: TSplitMachines; SegmentFrames, FramesTotal: Integer;
@@ -177,9 +179,9 @@ begin
     if ScenarioFile <> '' then
       Lines.Add(kScenarioKey + ScenarioFile);
     for I := 0 to High(Machines) do
-      Lines.Add(Format('%s|%s|%d|%d', [StringReplace(Machines[I].Name, kSeparator, '/', [rfReplaceAll]),
+      Lines.Add(Format('%s|%s|%d|%d|%d', [StringReplace(Machines[I].Name, kSeparator, '/', [rfReplaceAll]),
         FloatToInvariant(Machines[I].Speed), Machines[I].FirstSegment * SegmentFrames,
-        Min((Machines[I].LastSegment + 1) * SegmentFrames, FramesTotal) - 1]));
+        Min((Machines[I].LastSegment + 1) * SegmentFrames, FramesTotal) - 1, Round(Machines[I].EstimatedSeconds)]));
     Lines.SaveToFile(FileName, TEncoding.UTF8);
   finally
     Lines.Free;
@@ -210,7 +212,7 @@ begin
       Fields.DelimitedText := Lines[I];
       First := -1;
       Last := -1;
-      if Fields.Count = 4 then
+      if (Fields.Count = 4) or (Fields.Count = 5) then
       begin
         First := StrToIntDef(Trim(Fields[2]), -1);
         Last := StrToIntDef(Trim(Fields[3]), -1);
@@ -223,6 +225,9 @@ begin
       Result[High(Result)].Speed := InvariantToFloat(Trim(Fields[1]), 1);
       Result[High(Result)].FirstSegment := First div SegmentFrames;
       Result[High(Result)].LastSegment := Last div SegmentFrames;
+      Result[High(Result)].EstimatedSeconds := 0;
+      if Fields.Count = 5 then
+        Result[High(Result)].EstimatedSeconds := Max(0, StrToIntDef(Trim(Fields[4]), 0));
     end;
   finally
     Fields.Free;
