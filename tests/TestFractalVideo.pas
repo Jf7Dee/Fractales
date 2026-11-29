@@ -120,6 +120,7 @@ type
     procedure TestMachineLogFile;
     procedure TestAppendMachineLog;
     procedure TestReadMachineTimes;
+    procedure TestEmptyResumeComputesNothing;
     procedure TestMachineTimesText;
     procedure TestRemainingSeconds;
     procedure TestResumeFillsGap;
@@ -2401,10 +2402,72 @@ begin
     CheckEquals('PC3', Times[2].Name);
     CheckEquals(3000, Times[2].FirstFrame, 'toute la vidéo, reprise à l''image 3000');
     CheckEquals(5399, Times[2].LastFrame);
+    CheckEquals(90 * 60, Times[0].FrameSeconds, 'sessions qui calculent des images');
+    CheckEquals(0, Times[0].EstimatedSeconds, 1e-9, 'sans repartition.txt : pas d''estimation');
+    T := TStringList.Create;
+    try
+      T.Text := 'Scénario=x.fscn'#13#10'Rapide|2|0|999|3600'#13#10'Lente|1.5|1000|2799|7200'#13#10 +
+        'Autre|1|2800|5399|60';
+      T.SaveToFile(Video + kPartsSuffix + PathDelim + kSplitFileName, TEncoding.UTF8);
+    finally
+      T.Free;
+    end;
+    Times := ReadMachineTimes(Video, 5400);
+    CheckEquals(3600, Times[0].EstimatedSeconds, 1e-9, 'estimation de la ligne de même plage, quel que soit son nom');
+    CheckEquals(2, Times[0].Speed, 1e-9, 'vitesse donnée');
+    CheckEquals(7200, Times[1].EstimatedSeconds, 1e-9);
+    CheckEquals(1.5, Times[1].Speed, 1e-9);
+    CheckEquals(0, Times[2].EstimatedSeconds, 1e-9, 'PC3 (3000 à 5399) n''a la plage d''aucune ligne');
     CheckEquals(0, Length(ReadMachineTimes(TestTempFolder + 'absente.mp4', 5400)), 'pas de dossier des morceaux');
   finally
     RemovePartsFolder(Video);
   end;
+end;
+
+{------------------------------------------------------------------------------}
+
+// « Toute la vidéo » reprise à l'image 2800 avant l'arrivée des morceaux des autres machines, interrompue sans rien
+// calculer : son temps compte, mais ni sa plage ni sa durée (cas réel du 2026-11-29)
+procedure TTestVideoRender.TestEmptyResumeComputesNothing;
+var
+  Video: string;
+  E: TGenerationLogEntry;
+  Times: TMachineTimes;
+begin
+  Video := TestTempFolder + 'reprisevide.mp4';
+  RemovePartsFolder(Video);
+  ForceDirectories(Video + kPartsSuffix);
+  try
+    AppendMachineLog(Video, RangeEntry(10, 140, 0, 999, 'PC1'));
+    E := RangeEntry(13, 1, -1, -1, 'PC1');
+    E.FirstFrame := 2800;
+    E.FramesDone := 2800;
+    E.Outcome := goCancelled;
+    AppendMachineLog(Video, E);
+    E := RangeEntry(14, 1, -1, -1, 'PC1');
+    E.FirstFrame := 5400;
+    AppendMachineLog(Video, E);
+    Times := ReadMachineTimes(Video, 5400);
+    CheckEquals(1, Length(Times));
+    CheckEquals(0, Times[0].FirstFrame);
+    CheckEquals(999, Times[0].LastFrame, 'la reprise interrompue n''a calculé aucune image');
+    CheckEquals(3, Times[0].Sessions);
+    CheckEquals(142 * 60, Times[0].Seconds, 'son temps compte');
+    CheckEquals(140 * 60, Times[0].FrameSeconds, 'mais pas dans la vitesse');
+    CheckEquals(EncodeDate(2026, 11, 26) + EncodeTime(12, 20, 0, 0), Times[0].EndTime, 1 / SecsPerDay,
+      'ni dans la durée réelle');
+  finally
+    RemovePartsFolder(Video);
+  end;
+  // interrompue après avoir calculé des images : elle compte
+  E := RangeEntry(13, 30, -1, -1, 'PC1');
+  E.FirstFrame := 2800;
+  E.FramesDone := 3000;
+  E.Outcome := goCancelled;
+  Times := nil;
+  AddMachineTime(Times, E);
+  CheckEquals(2800, Times[0].FirstFrame);
+  CheckEquals(30 * 60, Times[0].FrameSeconds);
 end;
 
 {------------------------------------------------------------------------------}
@@ -2437,6 +2500,33 @@ begin
   AddMachineTime(Times, E);
   CheckEquals('  Machines :'#13#10 + '    PC1 : 8 s (2 sessions)'#13#10 + '  Temps de calcul total : 8 s'#13#10,
     MachineTimesText(Times), 'aucune image calculée');
+  // PC1 fait en 1 h ce qui était estimé à 2 h, PC2 en 2 h : PC1 est deux fois plus puissante. Les vitesses mesurées
+  // gardent la somme des vitesses données (1 + 1) : 4/3 et 2/3
+  Times := nil;
+  AddMachineTime(Times, RangeEntry(21, 60, 0, 999, 'PC1'));
+  AddMachineTime(Times, RangeEntry(22, 120, 1000, 2799, 'PC2'));
+  AddMachineTime(Times, E);  // l'assemblage seul ne compte pas dans la vitesse
+  Times[0].Speed := 1;
+  Times[0].EstimatedSeconds := 7200;
+  Times[1].Speed := 1;
+  Times[1].EstimatedSeconds := 7200;
+  CheckEquals(3600, Times[0].FrameSeconds, 'sans l''assemblage');
+  CheckEquals('  Machines :'#13#10 +
+    '    PC1 : images 0 à 999, 1 h 0 min 04 s (2 sessions) ; estimé 2 h 0 min 00 s, vitesse donnée 1, ' +
+    'mesurée 1,33'#13#10 +
+    '    PC2 : images 1000 à 2799, 2 h 0 min 00 s ; estimé 2 h 0 min 00 s, vitesse donnée 1, mesurée 0,67'#13#10 +
+    '  Temps de calcul total : 3 h 0 min 04 s'#13#10 +
+    '  Durée réelle du calcul : 2026-11-26 21:00:00 → 2026-11-27 00:00:00 (3 h 0 min 00 s)'#13#10,
+    MachineTimesText(Times), 'estimé et vitesse mesurée');
+  // une seule machine estimée : rien à comparer, pas de vitesse mesurée
+  Times[0].Speed := 1.5;
+  Times[1].EstimatedSeconds := 0;
+  CheckEquals('  Machines :'#13#10 +
+    '    PC1 : images 0 à 999, 1 h 0 min 04 s (2 sessions) ; estimé 2 h 0 min 00 s, vitesse donnée 1,5'#13#10 +
+    '    PC2 : images 1000 à 2799, 2 h 0 min 00 s'#13#10 +
+    '  Temps de calcul total : 3 h 0 min 04 s'#13#10 +
+    '  Durée réelle du calcul : 2026-11-26 21:00:00 → 2026-11-27 00:00:00 (3 h 0 min 00 s)'#13#10,
+    MachineTimesText(Times), 'une seule estimation');
 end;
 
 {------------------------------------------------------------------------------}
@@ -3213,6 +3303,9 @@ begin
   M[2].Speed := 1;
   M[2].FirstSegment := 6;
   M[2].LastSegment := 9;
+  M[0].EstimatedSeconds := 3600.4;
+  M[1].EstimatedSeconds := 0;
+  M[2].EstimatedSeconds := 125;
   FileName := IncludeTrailingPathDelimiter(GetEnvironmentVariable('TEMP')) + 'TestSplit_' + kSplitFileName;
   SaveSplitFile(FileName, M, 10, 95, 'D:\Scénarios\Plongée.fscn');  // le dernier morceau n'a que 5 images
   try
@@ -3226,6 +3319,9 @@ begin
   end;
   CheckEquals('', SplitFileScenario(FileName), 'pas de fichier');
   CheckEquals(3, Length(R));
+  CheckEquals(3600, R[0].EstimatedSeconds, 1e-9, 'temps estimé, à la seconde');
+  CheckEquals(0, R[1].EstimatedSeconds, 1e-9, 'pas d''estimation');
+  CheckEquals(125, R[2].EstimatedSeconds, 1e-9);
   for I := 0 to 2 do
   begin
     CheckEquals(M[I].Name, R[I].Name, 'nom ' + IntToStr(I));

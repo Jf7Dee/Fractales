@@ -49,6 +49,8 @@ type
     FirstFrame, LastFrame: Integer;  // images de ses sessions ; -1 si elle n'en a calculé aucune (assemblage seul)
     Sessions: Integer;
     StartTime, EndTime: TDateTime;  // début et fin de ses sessions qui calculent des images ; 0 : aucune
+    FrameSeconds: Integer;  // temps de ses sessions qui calculent des images (sans l'assemblage seul)
+    Speed, EstimatedSeconds: Double;  // vitesse donnée et temps estimé, lus de repartition.txt ; 0 : inconnus
   end;
   TMachineTimes = array of TMachineTime;
 
@@ -204,17 +206,23 @@ function MachineLogFile(const OutputFile, Machine: string): string;
 procedure AppendMachineLog(const OutputFile: string; const Entry: TGenerationLogEntry);
 
 // Les temps des journaux de machines du dossier des morceaux de OutputFile, dans l'ordre des images ; une vidéo de
-// FramesTotal images
+// FramesTotal images. La vitesse donnée et le temps estimé de chaque machine viennent de la ligne de repartition.txt
+// qui a exactement sa plage, s'il existe
 function ReadMachineTimes(const OutputFile: string; FramesTotal: Integer): TMachineTimes;
 
 // Ajoute la session Entry au temps de sa machine, sans tenir compte de la casse du nom ; garde l'ordre des images
 procedure AddMachineTime(var Times: TMachineTimes; const Entry: TGenerationLogEntry);
 
 // Le récapitulatif par machine (plage, temps, sessions), le temps de calcul total et la durée réelle du calcul (de la
-// première à la dernière session qui calcule des images, les machines en parallèle) ; vide s'il n'y a qu'une session
+// première à la dernière session qui calcule des images, les machines en parallèle) ; vide s'il n'y a qu'une session.
+// Avec le temps estimé d'au moins deux machines, la vitesse mesurée de chacune : sa puissance (estimé × vitesse donnée
+// / temps réel), ramenée à la somme des vitesses données
 function MachineTimesText(const Times: TMachineTimes): string;
 
 implementation
+
+uses
+  Fractal.VideoSplit;
 
 const
   kPollMs = 50;
@@ -1032,6 +1040,8 @@ const
   kLogStamp = 'yyyy-mm-dd hh:nn:ss';
   kLogResumed = '(reprise à l''image ';
   kLogAllPartsDone = '(tous les morceaux déjà calculés)';
+  kLogCancelled = ' : interrompue, ';
+  kLogFramesDone = ' images faites';
   kLogRange = '  Plage : images ';
   kMachineLogPrefix = 'journal-';
   kUnknownMachine = 'inconnue';
@@ -1046,7 +1056,7 @@ begin
   case Entry.Outcome of
     goSucceeded: if IsPartial then Outcome := 'plage terminée' else Outcome := 'terminée';
     // FramesDone est un compte d'images faites (morceaux déjà présents compris), pas un numéro d'image
-    goCancelled: Outcome := Format('interrompue, %d images faites', [Entry.FramesDone]);
+    goCancelled: Outcome := Format('interrompue, %d' + kLogFramesDone, [Entry.FramesDone]);
   else
     Outcome := 'échec, ' + Entry.ErrorMessage;
   end;
@@ -1206,6 +1216,15 @@ begin
         E.FirstFrame := 0;
         E.RangeFirstFrame := -1;
         E.RangeLastFrame := -1;
+        E.Outcome := goSucceeded;
+        E.FramesDone := 0;
+        P := Pos(kLogCancelled, Line);
+        if P > 0 then
+        begin
+          E.Outcome := goCancelled;
+          Line := Copy(Line, P + Length(kLogCancelled), MaxInt);
+          E.FramesDone := StrToIntDef(Copy(Line, 1, Pos(kLogFramesDone, Line) - 1), 0);
+        end;
       end
       else if not IsInEntry then
         Continue
@@ -1237,6 +1256,8 @@ function ReadMachineTimes(const OutputFile: string; FramesTotal: Integer): TMach
 var
   Folder: string;
   Found: TSearchRec;
+  Split: TSplitMachines;
+  I, J: Integer;
 begin
   Result := nil;
   Folder := OutputFile + kPartsSuffix + PathDelim;
@@ -1249,6 +1270,24 @@ begin
   finally
     SysUtils.FindClose(Found);
   end;
+  if not FileExists(Folder + kSplitFileName) then
+    Exit;
+  try
+    Split := LoadSplitFile(Folder + kSplitFileName, kSegmentFrames);
+  except
+    on E: Exception do
+      Exit;  // illisible : le récapitulatif reste sans estimation
+  end;
+  // rattachée par sa plage, pas par son nom : celui tapé dans « Répartir » n'est pas forcément le nom Windows
+  for I := 0 to High(Result) do
+    for J := 0 to High(Split) do
+      if (Result[I].FirstFrame = Split[J].FirstSegment * kSegmentFrames) and
+        (Result[I].LastFrame = Min((Split[J].LastSegment + 1) * kSegmentFrames, FramesTotal) - 1) then
+      begin
+        Result[I].Speed := Split[J].Speed;
+        Result[I].EstimatedSeconds := Split[J].EstimatedSeconds;
+        Break;
+      end;
 end;
 
 {------------------------------------------------------------------------------}
@@ -1258,7 +1297,8 @@ var
   I, First, Last: Integer;
   Item: TMachineTime;
 begin
-  // les images de la session : sa plage ; pour toute la vidéo, de l'image de reprise à la fin ; aucune si tout était fait
+  // les images de la session : sa plage ; pour toute la vidéo, de l'image de reprise à la fin ; aucune si tout était
+  // fait, ou si elle a été interrompue sans rien calculer
   First := -1;
   Last := -1;
   if (Entry.RangeFirstFrame >= 0) and (Entry.RangeLastFrame >= 0) then
@@ -1266,7 +1306,8 @@ begin
     First := Entry.RangeFirstFrame;
     Last := Entry.RangeLastFrame;
   end
-  else if Entry.FirstFrame < Entry.FramesTotal then
+  else if (Entry.FirstFrame < Entry.FramesTotal) and
+    not ((Entry.Outcome = goCancelled) and (Entry.FramesDone <= Entry.FirstFrame)) then
   begin
     First := Entry.FirstFrame;
     Last := Entry.FramesTotal - 1;
@@ -1284,6 +1325,9 @@ begin
     Times[I].Sessions := 0;
     Times[I].StartTime := 0;
     Times[I].EndTime := 0;
+    Times[I].FrameSeconds := 0;
+    Times[I].Speed := 0;
+    Times[I].EstimatedSeconds := 0;
   end;
   Inc(Times[I].Seconds, Round((Entry.EndTime - Entry.StartTime) * SecsPerDay));
   Inc(Times[I].Sessions);
@@ -1296,6 +1340,7 @@ begin
       Times[I].StartTime := Entry.StartTime;
     if Entry.EndTime > Times[I].EndTime then
       Times[I].EndTime := Entry.EndTime;
+    Inc(Times[I].FrameSeconds, Round((Entry.EndTime - Entry.StartTime) * SecsPerDay));
   end;
   // la première image ne fait que reculer : la machine remonte à sa place
   while (I > 0) and (Times[I - 1].FirstFrame > Times[I].FirstFrame) do
@@ -1309,11 +1354,36 @@ end;
 
 {------------------------------------------------------------------------------}
 
+// Vrai si le temps de la machine se compare à son estimation : vitesse et estimé connus, images calculées
+function IsMeasured(const Time: TMachineTime): Boolean;
+begin
+  Result := (Time.Speed > 0) and (Time.EstimatedSeconds > 0) and (Time.FrameSeconds > 0);
+end;
+
+{------------------------------------------------------------------------------}
+
+// Ce que l'estimation donnait à la machine (estimé × vitesse donnée) sur le temps qu'elle a vraiment pris
+function MachinePower(const Time: TMachineTime): Double;
+begin
+  Result := Time.EstimatedSeconds * Time.Speed / Time.FrameSeconds;
+end;
+
+{------------------------------------------------------------------------------}
+
+// Une vitesse avec une virgule décimale, quel que soit le réglage de Windows
+function SpeedText(Speed: Double; const Pattern: string): string;
+begin
+  Result := StringReplace(FormatFloat(Pattern, Speed), '.', ',', []);
+end;
+
+{------------------------------------------------------------------------------}
+
 function MachineTimesText(const Times: TMachineTimes): string;
 var
-  I, Sessions, Total: Integer;
+  I, Sessions, Total, Estimated: Integer;
   Name: string;
   StartTime, EndTime: TDateTime;
+  SpeedSum, PowerSum: Double;
 begin
   Result := '';
   Sessions := 0;
@@ -1332,6 +1402,17 @@ begin
   end;
   if Sessions < 2 then
     Exit;
+  // puissance de chaque machine : ce que l'estimation lui donnait (estimé × vitesse) sur le temps qu'elle a pris
+  Estimated := 0;
+  SpeedSum := 0;
+  PowerSum := 0;
+  for I := 0 to High(Times) do
+    if IsMeasured(Times[I]) then
+    begin
+      Inc(Estimated);
+      SpeedSum := SpeedSum + Times[I].Speed;
+      PowerSum := PowerSum + MachinePower(Times[I]);
+    end;
   Result := '  Machines :'#13#10;
   for I := 0 to High(Times) do
   begin
@@ -1344,6 +1425,13 @@ begin
     Result := Result + DurationText(Times[I].Seconds);
     if Times[I].Sessions > 1 then
       Result := Result + Format(' (%d sessions)', [Times[I].Sessions]);
+    if IsMeasured(Times[I]) then
+    begin
+      Result := Result + ' ; estimé ' + DurationText(Round(Times[I].EstimatedSeconds)) + ', vitesse donnée ' +
+        SpeedText(Times[I].Speed, '0.##');
+      if Estimated >= 2 then
+        Result := Result + ', mesurée ' + SpeedText(MachinePower(Times[I]) * SpeedSum / PowerSum, '0.00');
+    end;
     Result := Result + #13#10;
   end;
   Result := Result + '  Temps de calcul total : ' + DurationText(Total) + #13#10;
