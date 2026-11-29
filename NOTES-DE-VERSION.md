@@ -16,6 +16,8 @@ Les grandes lignes de chaque version publiée sur GitHub, la plus récente en pr
   machine, le temps de calcul total et la durée réelle (les machines en parallèle).
 - Le journal nomme le scénario sur toutes les machines. Sur la machine qui a réparti, la reprise retrouve le
   `.fscn` : plus de demande d'enregistrement en quittant.
+- Calibration : `repartition.txt` garde le temps estimé de chaque plage. À l'assemblage, le récapitulatif compare
+  estimé et réel et donne la vitesse mesurée de chaque machine, à reprendre dans « Répartir… » la fois suivante.
 
 ## 0.5.0.5 (21 novembre 2026)
 
