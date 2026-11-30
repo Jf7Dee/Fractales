@@ -2,7 +2,7 @@
 
 Les grandes lignes de chaque version publiée sur GitHub, la plus récente en premier.
 
-## Prochaine version (non publiée)
+## 0.5.0.6 (29 novembre 2026)
 
 **Répartir une vidéo entre plusieurs machines**
 
